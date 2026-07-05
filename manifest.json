@@ -2,13 +2,13 @@
   "name": "Mountain Slide Limpakuwus",
   "short_name": "Mountain Slide",
   "description": "Sistem operasional Mountain Slide — Hutan Pinus Limpakuwus, Baturraden",
-  "start_url": ".",
-  "scope": ".",
+  "start_url": "https://lorett88.github.io/mountainslide/",
+  "scope": "https://lorett88.github.io/mountainslide/",
   "display": "standalone",
   "background_color": "#173A2E",
   "theme_color": "#173A2E",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    { "src": "https://lorett88.github.io/mountainslide/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "https://lorett88.github.io/mountainslide/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
   ]
 }
