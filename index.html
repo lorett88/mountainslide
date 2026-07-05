@@ -525,7 +525,7 @@ function ensureLocalSeed(){
 /* ============================================================
    STATE & PERAN
    ============================================================ */
-const State = { user:null, page:'dashboard', cache:{} };
+const State = { user:null, page:'dashboard', cache:{}, lastPage:null, freshNav:false };
 
 const NAV = [
   { key:'dashboard',  label:'Dasbor',          icon:'dashboard', roles:['owner','manager','spv','staff'] },
@@ -671,6 +671,7 @@ function closeDrawer(){ const s=$('#sidebar'); if(s) s.classList.remove('open');
 
 function renderPage(key){
   const c=$('#content'); if(!c) return;
+  State.freshNav = (State.lastPage !== key); State.lastPage = key;
   c.innerHTML='<div class="empty"><div class="e-ic">'+icon('info',24)+'</div><p>Memuat…</p></div>';
   const map={ dashboard:pageDashboard, pendapatan:pagePendapatan, pengeluaran:pagePengeluaran, kas:pageKas, bagihasil:pageBagiHasil, karyawan:pageKaryawan, absensi:pageAbsensi, gaji:pageGaji, aset:pageAset, laporan:pageLaporan, pengaturan:pagePengaturan };
   const fn = canSee(key)? map[key] : null;
@@ -819,6 +820,7 @@ function recentActivity(revs,exps,map){
    HALAMAN: PENDAPATAN
    ============================================================ */
 async function pagePendapatan(c){
+  const freshNav=State.freshNav;
   const {cats,map}=await revCatMap();
   // STAFF / SPV: hanya form input (tanpa riwayat)
   if(State.user.role==='staff' || State.user.role==='spv'){
@@ -840,7 +842,7 @@ async function pagePendapatan(c){
   // OWNER: input + atur harga + riwayat
   const revs=(await DB.all('revenues')).sort((a,b)=> (b.tanggal||'').localeCompare(a.tanggal||'') || (b.created_at||'').localeCompare(a.created_at||''));
   const now=new Date(); const def=monthRange(now.getFullYear(), now.getMonth());
-  State.cache.revFilter = State.cache.revFilter || { start:def.start, end:def.end, kat:'', metode:'' };
+  if(!State.cache.revFilter || freshNav) State.cache.revFilter = { start:def.start, end:def.end, kat:'', metode:'' };
   c.innerHTML = pageHead('Pendapatan','Riwayat & pencatatan pemasukan tiket dan video',
       '<button class="btn btn-ghost" id="atur-harga">'+icon('settings',16)+' Atur Harga</button><button class="btn btn-accent" id="add-rev">'+icon('plus',18)+' Catat Pendapatan</button>')
     + filterCard('rev', cats)
@@ -990,11 +992,12 @@ function openHargaModal(cats){
    HALAMAN: PENGELUARAN
    ============================================================ */
 async function pagePengeluaran(c){
+  const freshNav=State.freshNav;
   const cats=(await DB.all('exp_categories')).sort((a,b)=>(a.sort||0)-(b.sort||0));
   let exps=(await DB.all('expenses')).sort((a,b)=> (b.tanggal||'').localeCompare(a.tanggal||'') || (b.created_at||'').localeCompare(a.created_at||''));
   if(State.user.role==='spv') exps=exps.filter(e=>(e.sumber||'kas')!=='rekening');
   const now=new Date(); const def=monthRange(now.getFullYear(), now.getMonth());
-  State.cache.expFilter = State.cache.expFilter || { start:def.start, end:def.end, kat:'' };
+  if(!State.cache.expFilter || freshNav) State.cache.expFilter = { start:def.start, end:def.end, kat:'' };
   c.innerHTML = pageHead('Pengeluaran', State.user.role==='spv'?'Pengeluaran kas operasional':'Semua pengeluaran (kas & rekening)',
       '<button class="btn btn-accent" id="add-exp">'+icon('plus',18)+' Catat Pengeluaran</button>')
     + '<div class="card"><div class="card-pad"><div class="filterbar">'
