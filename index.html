@@ -1046,9 +1046,13 @@ function openExpenseModal(cats, row){
   let opts=cats.map(k=>'<option value="'+esc(k.name)+'" '+(row&&row.kategori===k.name?'selected':'')+'>'+esc(k.name)+'</option>').join('');
   if(row && row.kategori && !cats.some(k=>k.name===row.kategori)) opts = '<option value="'+esc(row.kategori)+'" selected>'+esc(row.kategori)+'</option>' + opts;
   const roleSumber = (State.user.role==='spv') ? 'kas' : 'rekening';
-  const sumberInfo = (State.user.role==='spv') ? 'Pengeluaran ini mengurangi <b>Kas (tunai)</b>.' : 'Pengeluaran ini mengurangi <b>Rekening (bank)</b>.';
+  const effSumber = isEdit ? (row.sumber||'kas') : roleSumber;
+  const sumberLabel = effSumber==='rekening' ? 'Rekening (bank)' : 'Kas (tunai)';
+  const sumberInfo = isEdit
+    ? 'Transaksi ini tercatat mengurangi <b>'+sumberLabel+'</b> (tidak berubah saat diedit).'
+    : 'Pengeluaran ini akan mengurangi <b>'+sumberLabel+'</b>.';
   openModal({
-    title:isEdit?'Edit Pengeluaran':'Catat Pengeluaran', sub:(State.user.role==='spv'?'Diambil dari Kas (tunai)':'Diambil dari Rekening (bank)'),
+    title:isEdit?'Edit Pengeluaran':'Catat Pengeluaran', sub:'Diambil dari '+sumberLabel,
     body:'<div class="form-grid">'
       +'<div class="field"><label class="label">Kategori <span class="req">*</span></label><select class="select" id="e-kat">'+opts+'</select></div>'
       +'<div class="field"><label class="label">Tanggal <span class="req">*</span></label><input class="input" type="date" id="e-tgl" value="'+(row?row.tanggal:todayStr())+'"></div>'
@@ -1109,7 +1113,7 @@ function openMutationModal(jenis){
     body:'<div class="form-grid">'
       +'<div class="field"><label class="label">Tanggal <span class="req">*</span></label><input class="input" type="date" id="m-tgl" value="'+todayStr()+'"></div>'
       +'<div class="field"><label class="label">Nominal (Rp) <span class="req">*</span></label><input class="input tnum" id="m-amt" inputmode="numeric" placeholder="0"></div>'
-      + (setor?'':'<div class="field full"><button class="btn btn-sm btn-subtle" id="m-auto" type="button">'+icon('info',15)+' Isi sejumlah pengeluaran bulan ini</button></div>')
+      + (setor?'':'<div class="field full"><button class="btn btn-sm btn-subtle" id="m-auto" type="button">'+icon('info',15)+' Isi otomatis (pengeluaran Kas belum diganti)</button></div>')
       +'<div class="field full"><label class="label">Catatan</label><input class="input" id="m-note" placeholder="opsional"></div>'
       +'<div class="field full"><label class="label">Bukti transfer (opsional)</label><div class="uploader" id="m-up"><div class="up-label">'+icon('upload',20)+'<br>Ketuk untuk unggah foto bukti</div></div><input type="file" id="m-file" accept="image/*" style="display:none"></div>'
       +'</div>',
@@ -1124,7 +1128,15 @@ function openMutationModal(jenis){
   const up=$('#m-up'), file=$('#m-file');
   up.addEventListener('click', ()=>file.click());
   file.addEventListener('change', async ()=>{ if(file.files[0]){ proofData=await fileToResizedDataURL(file.files[0]); up.classList.add('has'); up.innerHTML='<img src="'+proofData+'">'; } });
-  const auto=$('#m-auto'); if(auto){ auto.addEventListener('click', async ()=>{ const exps=await DB.all('expenses'); const d=monthRange(new Date().getFullYear(), new Date().getMonth()); const t=sum(exps.filter(e=>inRange(e.tanggal,d.start,d.end)), e=>e.amount); $('#m-amt').value=new Intl.NumberFormat('id-ID').format(t); }); }
+  const auto=$('#m-auto'); if(auto){ auto.addEventListener('click', async ()=>{
+    const [exps, muts] = await Promise.all([DB.all('expenses'), DB.all('mutations')]);
+    const d=monthRange(new Date().getFullYear(), new Date().getMonth());
+    const kasExp = sum(exps.filter(e=> inRange(e.tanggal,d.start,d.end) && (e.sumber||'kas')!=='rekening'), e=>e.amount);
+    const sudahGanti = sum(muts.filter(m=> m.jenis==='penggantian' && inRange(m.tanggal,d.start,d.end)), m=>m.amount);
+    const t = Math.max(0, kasExp - sudahGanti);
+    $('#m-amt').value=new Intl.NumberFormat('id-ID').format(t);
+    toast(t>0? 'Terisi dari pengeluaran Kas bulan ini yang belum diganti' : 'Tidak ada pengeluaran Kas yang perlu diganti bulan ini', t>0?'ok':'err');
+  }); }
 }
 
 /* ============================================================
