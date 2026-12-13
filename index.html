@@ -419,7 +419,9 @@ const DB = {
 
   async _initSupabase(url, key){
     if(!window.supabase){ await loadScript('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'); }
-    this.sb = window.supabase.createClient(url, key);
+    if(!(this.sb && this._sbUrl===url && this._sbKey===key)){
+      this.sb = window.supabase.createClient(url, key); this._sbUrl=url; this._sbKey=key;
+    }
     // tes koneksi sederhana
     const { error } = await this.sb.from('settings').select('id').limit(1);
     if(error) throw error;
@@ -463,7 +465,18 @@ const DB = {
 
   /* ---- CRUD generik (ambil semua lalu filter di klien — volume kecil) ---- */
   async all(table){
-    if(this.mode==='online'){ const { data, error } = await this.sb.from(table).select('*'); if(error) throw error; return data||[]; }
+    if(this.mode==='online'){
+      // Supabase membatasi 1000 baris per permintaan -> ambil per halaman sampai habis
+      const PAGE=1000; let from=0, out=[];
+      for(;;){
+        const { data, error } = await this.sb.from(table).select('*').order('id',{ascending:true}).range(from, from+PAGE-1);
+        if(error) throw error;
+        if(data && data.length) out=out.concat(data);
+        if(!data || data.length<PAGE) break;
+        from+=PAGE;
+      }
+      return out;
+    }
     return (loadLocal()[table]||[]).slice();
   },
   async insert(table, row, opts){
@@ -475,8 +488,19 @@ const DB = {
     }
     const db=loadLocal(); if(!row.id) row.id=uid(); if(!row.created_at) row.created_at=new Date().toISOString(); (db[table]=db[table]||[]).push(row); saveLocal(db); return row;
   },
-  async update(table, id, patch){
-    if(this.mode==='online'){ const { data, error } = await this.sb.from(table).update(patch).eq('id', id).select().single(); if(error) throw error; return data; }
+  async insertMany(table, rows){
+    if(!rows.length) return;
+    if(this.mode==='online'){ const { error } = await this.sb.from(table).insert(rows); if(error) throw error; return; }
+    const db=loadLocal(); db[table]=db[table]||[];
+    rows.forEach(r=>{ r=Object.assign({}, r); if(!r.id) r.id=uid(); if(!r.created_at) r.created_at=new Date().toISOString(); db[table].push(r); });
+    saveLocal(db);
+  },
+  async update(table, id, patch, opts){
+    const wantRow = !opts || opts.returnRow !== false;
+    if(this.mode==='online'){
+      if(wantRow){ const { data, error } = await this.sb.from(table).update(patch).eq('id', id).select(); if(error) throw error; if(!data || !data.length) throw new Error('Data tidak bisa diubah (tidak ditemukan atau tidak ada izin).'); return data[0]; }
+      const { error } = await this.sb.from(table).update(patch).eq('id', id); if(error) throw error; return null;
+    }
     const db=loadLocal(); const i=(db[table]||[]).findIndex(r=>r.id===id); if(i>-1){ db[table][i]=Object.assign({}, db[table][i], patch); saveLocal(db); return db[table][i]; } return null;
   },
   async remove(table, id){
@@ -971,8 +995,13 @@ function bindRevInput(cats){
     document.querySelectorAll('.rev-qty').forEach(inp=>{ const q=num(inp.value); if(q>0){ const h=Number(inp.dataset.harga)||0; entries.push({ kategori_id:inp.dataset.cat, qty:q, amount:q*h, metode:inp.dataset.metode, catatan:note }); } });
     document.querySelectorAll('.rev-amt').forEach(inp=>{ const a=num(inp.value); if(a>0){ const ke=document.querySelector('.rev-ket[data-cat="'+inp.dataset.cat+'"]'); const ket=(ke&&ke.value.trim())||note; entries.push({ kategori_id:inp.dataset.cat, qty:null, amount:a, metode:inp.dataset.metode, catatan:ket }); } });
     if(entries.length===0){ toast('Isi minimal satu nominal','err'); return; }
+    if(!tgl){ toast('Tanggal harus diisi','err'); return; }
+    const nol=entries.filter(e=>e.qty && e.amount<=0);
+    if(nol.length){ const nm=(cats.find(c=>c.id===nol[0].kategori_id)||{}).name||'kategori'; toast('Harga '+nm+' belum diset \u2014 minta manajer isi harga dulu','err'); return; }
     save.disabled=true; save.textContent='Menyimpan\u2026';
-    for(const e of entries){ await DB.insert('revenues', { tanggal:tgl, kategori_id:e.kategori_id, qty:e.qty, amount:e.amount, metode:e.metode, catatan:e.catatan, created_by:State.user.id, created_by_name:State.user.full_name||State.user.username }, { returnRow:false }); }
+    const rows=entries.map(e=>({ tanggal:tgl, kategori_id:e.kategori_id, qty:e.qty, amount:e.amount, metode:e.metode, catatan:e.catatan, created_by:State.user.id, created_by_name:State.user.full_name||State.user.username }));
+    try{ await DB.insertMany('revenues', rows); }
+    catch(err){ console.error(err); toast('Gagal menyimpan, tidak ada data yang masuk \u2014 '+(err.message||err),'err'); save.disabled=false; save.innerHTML=icon('check',18)+' Simpan Laporan Pendapatan'; return; }
     toast('Laporan pendapatan tersimpan ('+entries.length+' entri)','ok');
     $('#modal-root').innerHTML=''; renderPage('pendapatan');
   });
@@ -1455,6 +1484,14 @@ const ABSEN = [
   {k:'libur',    l:'Libur',  s:'L', w:0,   col:'var(--muted-2)'},
 ];
 function absenInfo(k){ return ABSEN.find(a=>a.k===k) || ABSEN[5]; }
+/* satu karyawan + satu tanggal = satu absensi. Kalau ada baris ganda, pakai yang terbaru. */
+function attKey(a){ return a.employee_id+'|'+String(a.tanggal).slice(0,10); }
+function attStamp(a){ return String(a.created_at||''); }
+function dedupeAtt(list){
+  const best={};
+  list.forEach(a=>{ const k=attKey(a); if(!best[k] || attStamp(a)>=attStamp(best[k])) best[k]=a; });
+  return Object.values(best);
+}
 function fmtDays(n){ return Number.isInteger(n)? String(n) : Number(n).toFixed(1); }
 function ymSelect(prefix, y, m){
   const mo=MONTHS_FULL.map((mm,i)=>'<option value="'+i+'" '+(i===m?'selected':'')+'>'+mm+'</option>').join('');
@@ -1526,7 +1563,7 @@ async function pageAbsensi(c){
   const now=new Date();
   State.cache.absDate = State.cache.absDate || todayStr();
   State.cache.absMonth = State.cache.absMonth || {y:now.getFullYear(), m:now.getMonth()};
-  c.innerHTML = pageHead('Absensi','Input kehadiran harian oleh manajer','')
+  c.innerHTML = pageHead('Absensi','Input kehadiran harian karyawan','')
     + '<div class="card mb-lg"><div class="card-head"><h3>Input absensi harian</h3><div class="ch-actions"><input class="input" type="date" id="abs-date" value="'+State.cache.absDate+'" style="width:auto;padding:8px 11px"></div></div><div id="abs-input"></div></div>'
     + '<div class="card"><div class="card-head"><h3>Rekap bulanan</h3><div class="ch-actions">'+ymSelect('absm', State.cache.absMonth.y, State.cache.absMonth.m)+'</div></div><div id="abs-recap"></div></div>';
   if(emps.length===0){ $('#abs-input').innerHTML=emptyState('user','Belum ada karyawan aktif','Tambahkan karyawan dulu di menu Karyawan, lalu absensinya bisa diinput di sini.'); $('#abs-recap').innerHTML=''; return; }
@@ -1538,7 +1575,7 @@ async function pageAbsensi(c){
 async function drawAbsInput(emps){
   const date=State.cache.absDate;
   const all=await DB.all('attendances');
-  const existing={}; all.filter(a=>a.tanggal===date).forEach(a=> existing[a.employee_id]=a);
+  const existing={}; dedupeAtt(all.filter(a=>String(a.tanggal).slice(0,10)===date)).forEach(a=> existing[a.employee_id]=a);
   const el=$('#abs-input');
   el.innerHTML='<div class="card-pad"><div class="muted small" style="margin-bottom:8px">Tanggal: <b>'+fmtDate(date)+'</b> \u2014 pilih status tiap karyawan lalu simpan.</div>'
     + emps.map(e=>{ const cur=existing[e.id]? existing[e.id].status : 'hadir';
@@ -1549,17 +1586,32 @@ async function drawAbsInput(emps){
   el.querySelectorAll('.abs-seg').forEach(seg=> seg.querySelectorAll('button').forEach(b=> b.addEventListener('click', ()=>{ seg.querySelectorAll('button').forEach(x=>x.classList.remove('on')); b.classList.add('on'); })));
   $('#abs-save').addEventListener('click', async ()=>{
     const btn=$('#abs-save'); btn.disabled=true; btn.textContent='Menyimpan\u2026';
-    const all2=await DB.all('attendances'); const exist2={}; all2.filter(a=>a.tanggal===date).forEach(a=> exist2[a.employee_id]=a);
-    for(const e of emps){ const seg=el.querySelector('.abs-seg[data-emp="'+e.id+'"]'); const on=seg.querySelector('button.on'); const status=on? on.dataset.st : 'hadir';
-      if(exist2[e.id]){ await DB.update('attendances', exist2[e.id].id, {status}); }
-      else { await DB.insert('attendances', { employee_id:e.id, tanggal:date, status, created_by:State.user.id, created_by_name:State.user.full_name||State.user.username }); }
-    }
-    toast('Absensi '+fmtDate(date)+' tersimpan','ok'); drawAbsRecap(emps); btn.disabled=false; btn.innerHTML=icon('check',16)+' Simpan absensi '+fmtDate(date);
+    let ok=0; const gagal=[];
+    try{
+      const all2=await DB.all('attendances');
+      const byEmp={}; all2.filter(a=>String(a.tanggal).slice(0,10)===date).forEach(a=>{ (byEmp[a.employee_id]=byEmp[a.employee_id]||[]).push(a); });
+      for(const e of emps){
+        const seg=el.querySelector('.abs-seg[data-emp="'+e.id+'"]'); const on=seg&&seg.querySelector('button.on'); const status=on? on.dataset.st : 'hadir';
+        try{
+          const rows=(byEmp[e.id]||[]).sort((a,b)=> attStamp(b).localeCompare(attStamp(a)));
+          if(rows.length){
+            await DB.update('attendances', rows[0].id, {status});
+            for(const dup of rows.slice(1)) await DB.remove('attendances', dup.id);   // bersihkan baris ganda
+          } else {
+            await DB.insert('attendances', { employee_id:e.id, tanggal:date, status, created_by:State.user.id, created_by_name:State.user.full_name||State.user.username }, { returnRow:false });
+          }
+          ok++;
+        }catch(err){ console.error('absensi', e.nama, err); gagal.push(e.nama+': '+(err.message||err)); }
+      }
+    }catch(err){ console.error(err); gagal.push(err.message||String(err)); }
+    if(gagal.length===0) toast('Absensi '+fmtDate(date)+' tersimpan ('+ok+' karyawan)','ok');
+    else { toast('Gagal menyimpan '+gagal.length+' data \u2014 '+gagal[0],'err'); }
+    await drawAbsInput(emps); drawAbsRecap(emps);
   });
 }
 async function drawAbsRecap(emps){
   const y=State.cache.absMonth.y, m=State.cache.absMonth.m; const last=new Date(y,m+1,0).getDate(); const mm=String(m+1).padStart(2,'0');
-  const all=await DB.all('attendances'); const map={}; all.forEach(a=>{ map[a.employee_id+'|'+a.tanggal]=a.status; });
+  const all=dedupeAtt(await DB.all('attendances')); const map={}; all.forEach(a=>{ map[attKey(a)]=a.status; });
   const days=[]; for(let d=1; d<=last; d++) days.push(d);
   let head='<table class="tbl" style="min-width:'+(180+last*28)+'px"><thead><tr><th style="position:sticky;left:0;background:#fff;z-index:2">Karyawan</th>'+days.map(d=>'<th class="num" style="padding:8px 3px">'+d+'</th>').join('')+'<th class="num">Hari kerja</th></tr></thead><tbody>';
   let body=emps.map(e=>{ let work=0;
@@ -1616,7 +1668,7 @@ async function openGajiCalc(){
     const y=Number($('#g-year').value), m=Number($('#g-month').value); let rng;
     if(mode==='full'){ const r=monthRange(y,m); rng={start:r.start, end:r.end, label:'Bulan '+MONTHS[m]+' '+y}; }
     else { const pm=m===0?11:m-1, py=m===0?y-1:y; rng={ start:py+'-'+String(pm+1).padStart(2,'0')+'-28', end:y+'-'+String(m+1).padStart(2,'0')+'-27', label:'Gaji 28 '+MONTHS[m]+' '+y }; }
-    const att=await DB.all('attendances');
+    const att=dedupeAtt(await DB.all('attendances'));
     const rows=emps.map(e=>{ const days=sum(att.filter(a=>a.employee_id===e.id && inRange(a.tanggal,rng.start,rng.end)), a=> absenInfo(a.status).w); return { id:e.id, nama:e.nama, jabatan:e.jabatan||'', hari_kerja:days, rate:e.nominal_harian||0 }; });
     renderGajiTable(rows, rng);
   });
@@ -1763,8 +1815,8 @@ async function pagePengaturan(c){
       +(DB.mode==='local'?'<button class="btn btn-subtle btn-sm" id="seed-demo">Isi data contoh</button><button class="btn btn-danger btn-sm" id="reset-data">Reset semua data lokal</button>':'')
     +'</div></div></div>';
 
-  $('#save-profil').addEventListener('click', async ()=>{ await DB.saveSettings({ nama_usaha:$('#st-nama').value.trim(), bank_nama:$('#st-bank').value.trim(), bank_rekening:$('#st-rek').value.trim(), bank_atasnama:$('#st-an').value.trim() }); toast('Profil disimpan','ok'); });
-  $('#save-bh').addEventListener('click', async ()=>{ await DB.saveSettings({ pct_pnbp:parseFloat($('#st-pnbp').value)||0, pct_kph:parseFloat($('#st-kph').value)||0, saldo_awal_kas:num($('#st-sk').value), saldo_awal_rekening:num($('#st-sr').value) }); toast('Pengaturan disimpan','ok'); });
+  $('#save-profil').addEventListener('click', async ()=>{ try{ await DB.saveSettings({ nama_usaha:$('#st-nama').value.trim(), bank_nama:$('#st-bank').value.trim(), bank_rekening:$('#st-rek').value.trim(), bank_atasnama:$('#st-an').value.trim() }); toast('Profil disimpan','ok'); }catch(err){ console.error(err); toast('Gagal menyimpan — '+(err.message||err),'err'); } });
+  $('#save-bh').addEventListener('click', async ()=>{ try{ await DB.saveSettings({ pct_pnbp:parseFloat($('#st-pnbp').value)||0, pct_kph:parseFloat($('#st-kph').value)||0, saldo_awal_kas:num($('#st-sk').value), saldo_awal_rekening:num($('#st-sr').value) }); toast('Pengaturan disimpan','ok'); }catch(err){ console.error(err); toast('Gagal menyimpan — '+(err.message||err),'err'); } });
   await drawCatLists();
   $('#add-rcat').addEventListener('click', ()=>openRevCatModal(null));
   $('#add-ecat').addEventListener('click', ()=>openExpCatModal(null));
@@ -1924,7 +1976,10 @@ function openModal(opt){
   const close=()=>{ root.innerHTML=''; };
   $('#modal-x').addEventListener('click', close);
   const cancel=$('#modal-cancel'); if(cancel) cancel.addEventListener('click', close);
-  $('#modal-bg').addEventListener('click', e=>{ if(e.target.id==='modal-bg') close(); });
+  // tutup hanya jika tekan DAN lepas sama-sama di area luar popup
+  const bg=$('#modal-bg'); let downOutside=false;
+  bg.addEventListener('pointerdown', e=>{ downOutside = (e.target===bg); });
+  bg.addEventListener('click', e=>{ if(downOutside && e.target===bg) close(); downOutside=false; });
   $('#modal-ok').addEventListener('click', async ()=>{ const btn=$('#modal-ok'); btn.disabled=true; try{ const r=await opt.onOk(); if(r!==false) close(); else btn.disabled=false; }catch(ex){ console.error(ex); toast(ex.message||'Gagal menyimpan','err'); btn.disabled=false; } });
 }
 function confirmDelete(msg, fn, okText){
